@@ -158,6 +158,22 @@ Viewport::Viewport(
         Signature::InputType::Mouse,
         Signature::PointerType::Generic};
 
+    // Wheel + Ctrl (Cmd on macOS) or Meta (Ctrl on macOS) always zooms,
+    // regardless of the 'Mouse Wheel Behaviour' preference
+    static const Signature ctrl_wheel_mouse_zoom_pointer_event_sig{
+        EventType::MouseWheel,
+        Signature::Button::None,
+        Signature::Modifier::ControlModifier,
+        Signature::InputType::Mouse,
+        Signature::PointerType::Generic};
+
+    static const Signature meta_wheel_mouse_zoom_pointer_event_sig{
+        EventType::MouseWheel,
+        Signature::Button::None,
+        Signature::Modifier::MetaModifier,
+        Signature::InputType::Mouse,
+        Signature::PointerType::Generic};
+
     static const Signature force_mouse_zoom_pointer_event_sig{
         EventType::Drag,
         Signature::Button::Left,
@@ -272,27 +288,33 @@ Viewport::Viewport(
             return true;
         };
 
+    auto wheel_zoom = [=](const PointerEvent &pointer_event) {
+        const Imath::V4f anchor_before = state_.pointer_position_ * inv_projection_matrix_;
+        state_.scale_ =
+            state_.scale_ *
+            powf(
+                2.0f,
+                float(pointer_event.wheel_delta().second) *
+                    settings_["pointer_wheel_senistivity"].get<float>() /
+                    1000.0f); // basic pointer wheel causes an angle delta of 120 degrees.
+        set_fit_mode(FitMode::Free, false);
+        update_matrix();
+        const Imath::V4f anchor_after = state_.pointer_position_ * inv_projection_matrix_;
+        state_.translate_.x += (anchor_after.x - anchor_before.x) / state_.scale_;
+        state_.translate_.y -= (anchor_after.y - anchor_before.y) * state_.size_.y /
+                               (state_.scale_ * state_.size_.x);
+        update_matrix();
+        return true;
+    };
+
     pointer_event_handlers_[wheel_mouse_zoom_pointer_event_sig] =
         [=](const PointerEvent &pointer_event) {
             if (mouse_wheel_behaviour_->value() != "Zoom Viewer")
                 return false;
-            const Imath::V4f anchor_before = state_.pointer_position_ * inv_projection_matrix_;
-            state_.scale_ =
-                state_.scale_ *
-                powf(
-                    2.0f,
-                    float(pointer_event.wheel_delta().second) *
-                        settings_["pointer_wheel_senistivity"].get<float>() /
-                        1000.0f); // basic pointer wheel causes an angle delta of 120 degrees.
-            set_fit_mode(FitMode::Free, false);
-            update_matrix();
-            const Imath::V4f anchor_after = state_.pointer_position_ * inv_projection_matrix_;
-            state_.translate_.x += (anchor_after.x - anchor_before.x) / state_.scale_;
-            state_.translate_.y -= (anchor_after.y - anchor_before.y) * state_.size_.y /
-                                   (state_.scale_ * state_.size_.x);
-            update_matrix();
-            return true;
+            return wheel_zoom(pointer_event);
         };
+    pointer_event_handlers_[ctrl_wheel_mouse_zoom_pointer_event_sig] = wheel_zoom;
+    pointer_event_handlers_[meta_wheel_mouse_zoom_pointer_event_sig] = wheel_zoom;
 
     pointer_event_handlers_[reset_mouse_zoom_pointer_event_sig] =
         [=](const PointerEvent & /*pointer_event*/) {
@@ -727,6 +749,18 @@ bool Viewport::process_pointer_event(PointerEvent &pointer_event) {
                                                      : Signature::Modifier::PanActionModifier;
         const_cast<PointerEvent &>(pointer_event).override_signature(sig);
         rt_val = true;
+    }
+
+    // On macOS, Qt can report pointer events as TouchPad input even from a
+    // regular mouse (seen with Logitech mice). The handlers are set up for
+    // Mouse input, so if there is no handler specific to the TouchPad, treat
+    // it as a mouse
+    if (pointer_event.signature().input_type_ == Signature::InputType::TouchPad &&
+        pointer_event_handlers_.find(pointer_event.signature()) ==
+            pointer_event_handlers_.end()) {
+        auto sig        = pointer_event.signature();
+        sig.input_type_ = Signature::InputType::Mouse;
+        pointer_event.override_signature(sig);
     }
 
     if (pointer_event.type() == EventType::ButtonDown) { // pointer button down
