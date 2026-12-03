@@ -17,13 +17,52 @@ Item {
     property real minTickSpacing: 5
 
     property bool zoomToLoop: viewportPlayhead.zoomToLoop === true && viewportPlayhead.enableLoopRange === true ? true : false
-    property var zoomStart: viewportPlayhead.loopStartFrame
-    property var zoomEnd: viewportPlayhead.loopEndFrame
+
+    // the full range that can be shown: the whole duration or the loop range
+    property real fullStart: zoomToLoop ? viewportPlayhead.loopStartFrame : 0
+    property real fullEnd: zoomToLoop ? viewportPlayhead.loopEndFrame : viewportPlayhead.durationFrames-1
+
+    // user zoom (mouse wheel) within the full range
+    property bool userZoom: false
+    property real userStart: 0
+    property real userEnd: 0
+    property real minVisibleFrames: 5
+
+    property bool zoomed: zoomToLoop || userZoom
+    property real zoomStart: userZoom ? Math.max(userStart, fullStart) : fullStart
+    property real zoomEnd: userZoom ? Math.min(userEnd, fullEnd) : fullEnd
+
+    onZoomToLoopChanged: userZoom = false
+
+    function setUserRange(start, end) {
+        var fullRange = fullEnd - fullStart
+        var range = Math.max(Math.min(end - start, fullRange), Math.min(minVisibleFrames, fullRange))
+        if (range >= fullRange) {
+            userZoom = false
+            return
+        }
+        start = Math.min(Math.max(start, fullStart), fullEnd - range)
+        userStart = start
+        userEnd = start + range
+        userZoom = true
+    }
+
+    // keep the playhead in view during playback when zoomed in
+    Connections {
+        target: viewportPlayhead
+        function onLogicalFrameChanged() {
+            if (!userZoom || viewportPlayhead.scrubbingFrames) return
+            var f = viewportPlayhead.logicalFrame
+            var range = zoomEnd - zoomStart
+            if (f > zoomEnd) setUserRange(f, f + range)
+            else if (f < zoomStart) setUserRange(f - range, f)
+        }
+    }
 
     property int mediaTransitions: viewportPlayhead.mediaTransitionFrames ? viewportPlayhead.mediaTransitionFrames.length-1 : 0
 
 
-    property real scaleFactor: width / (zoomToLoop ? (zoomEnd - zoomStart) : (viewportPlayhead.durationFrames-1))
+    property real scaleFactor: width / (zoomEnd - zoomStart)
 
     onScaleFactorChanged: {
         if(isNaN(viewportPlayhead.durationFrames)) {
@@ -55,17 +94,24 @@ Item {
     }
     property alias restorePlayAfterScrub: __restorePlayAfterScrub.value
 
+    property real tickFrames: 1
     function computeTickSpacing(scaleFactor) {
         for (var i in tickSpacings) {
             if (scaleFactor*tickSpacings[i] > minTickSpacing) {
                 tickSpacing = scaleFactor*tickSpacings[i]
+                tickFrames = tickSpacings[i]
                 return
             }
         }
         tickSpacing = 10
+        tickFrames = 10 / scaleFactor
     }
 
-    property int numTicks: width/tickSpacing
+    // first tick at or after zoomStart, so ticks stay on frames when zoomed/panned
+    property real firstTickFrame: Math.ceil(zoomStart / tickFrames) * tickFrames
+    property real firstTickX: (firstTickFrame - zoomStart) * scaleFactor
+    property int firstTickIndex: Math.round(firstTickFrame / tickFrames)
+    property int numTicks: Math.max(0, Math.floor((width - firstTickX) / tickSpacing) + 1)
 
     // ********************** LOOP REGION ****************************
 
@@ -116,7 +162,7 @@ Item {
         opacity: 0.2
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        x: scaleFactor * (viewportPlayhead.loopStartFrame - (zoomToLoop ? zoomStart : 0))
+        x: scaleFactor * (viewportPlayhead.loopStartFrame - zoomStart)
         width: scaleFactor*(viewportPlayhead.loopEndFrame - viewportPlayhead.loopStartFrame)
         property bool vis: viewportPlayhead.enableLoopRange === true && (viewportPlayhead.loopStartFrame !== 0 || viewportPlayhead.loopEndFrame < (viewportPlayhead.durationFrames-1))
         visible: vis == true
@@ -134,7 +180,7 @@ Item {
         width: 100
         height: 10
 
-        text: currentFrameText(timelineUnits, 0)
+        text: currentFrameText(timelineUnits, Math.round(zoomStart))
     }
 
     // end frame
@@ -147,7 +193,7 @@ Item {
         width: 100
         height: 10
 
-        text: currentFrameText(timelineUnits, viewportPlayhead.durationFrames-1)
+        text: currentFrameText(timelineUnits, Math.round(zoomEnd))
 
         // font.pixelSize: XsStyleSheet.fontSize
         horizontalAlignment: Text.AlignRight
@@ -195,9 +241,9 @@ Item {
         Rectangle {
             height: parent.height
             width: scaleFactor*(viewportPlayhead.mediaTransitionFrames[index+1]-viewportPlayhead.mediaTransitionFrames[index])
-            x: scaleFactor * (viewportPlayhead.mediaTransitionFrames[index] - (zoomToLoop ? zoomStart : 0) )
+            x: scaleFactor * (viewportPlayhead.mediaTransitionFrames[index] - zoomStart )
             opacity: (index%2 == 0) ? 0.05 : 0.1
-            visible: !zoomToLoop || (viewportPlayhead.mediaTransitionFrames[index]  < zoomEnd && viewportPlayhead.mediaTransitionFrames[index+1] > zoomStart)
+            visible: !zoomed || (viewportPlayhead.mediaTransitionFrames[index]  < zoomEnd && viewportPlayhead.mediaTransitionFrames[index+1] > zoomStart)
         }
     }
 
@@ -214,9 +260,9 @@ Item {
                 height: isBigTick ? parent.height : parent.height - 4
                 color: "white"
                 opacity: isBigTick ? 0.4 : 0.25
-                x: (tickSpacing * index)
+                x: firstTickX + (tickSpacing * index)
                 y: isBigTick ? 0 : 4
-                property bool isBigTick: index == Math.round((index/5.0))*5
+                property bool isBigTick: (firstTickIndex + index) % 5 == 0
             }
         }
     }
@@ -243,11 +289,11 @@ Item {
             Rectangle {
                 color: cache_indicator_colours[cachedFrames[index].colour_idx]
                 opacity: 0.5
-                x: scaleFactor * (cachedFrames[index].start - (zoomToLoop ? zoomStart : 0) - 0.5)
+                x: scaleFactor * (cachedFrames[index].start - zoomStart - 0.5)
                 width: scaleFactor*(cachedFrames[index].duration)
                 height: 5
                 y: 10
-                visible: !zoomToLoop || (cachedFrames[index].start  < zoomEnd && (cachedFrames[index].start+cachedFrames[index].duration) > zoomStart)
+                visible: !zoomed || (cachedFrames[index].start  < zoomEnd && (cachedFrames[index].start+cachedFrames[index].duration) > zoomStart)
             }
         }
     }
@@ -263,7 +309,7 @@ Item {
 
     XsBufferedUIProperty {
         id: bufferedX
-        source: scaleFactor * (viewportPlayhead.logicalFrame - (zoomToLoop ? zoomStart : 0))
+        source: scaleFactor * (viewportPlayhead.logicalFrame - zoomStart)
         playing: viewportPlayhead.playing != undefined ? viewportPlayhead.playing : false
     }
 
@@ -323,13 +369,13 @@ Item {
                 // if indicator width is less than diameter (5 pixels) of a dot then
                 // we need to adjust the x to ensure the dot is aligned with the frame number
                 x: Math.max(0, xx)
-                property var xx: scaleFactor * (viewportPlayhead.bookmarkedFrames[index * 2] - (zoomToLoop ? zoomStart : 0)) - (w < 5 ? (5-w)/2 : 0.0)
+                property var xx: scaleFactor * (viewportPlayhead.bookmarkedFrames[index * 2] - zoomStart) - (w < 5 ? (5-w)/2 : 0.0)
                 property var w: scaleFactor * viewportPlayhead.bookmarkedFrames[index * 2 + 1]
 
                 width: Math.min( Math.min(Math.max(5, w), Math.max(5, w) + xx), control.width - x )
                 y: control.height - height + 1.2
 
-                visible: !zoomToLoop || (viewportPlayhead.bookmarkedFrames[index * 2]  < zoomEnd && (viewportPlayhead.bookmarkedFrames[index * 2] + viewportPlayhead.bookmarkedFrames[index * 2 + 1]) > zoomStart)
+                visible: !zoomed || (viewportPlayhead.bookmarkedFrames[index * 2]  < zoomEnd && (viewportPlayhead.bookmarkedFrames[index * 2] + viewportPlayhead.bookmarkedFrames[index * 2 + 1]) > zoomStart)
             }
         }
     }
@@ -348,7 +394,11 @@ Item {
 
         onPressed: (mouse)=> {
             if (mouse.button == Qt.RightButton) {
-                viewportPlayhead.zoomToLoop = !viewportPlayhead.zoomToLoop
+                // right click resets a wheel zoom, otherwise toggles zoom to loop
+                if (userZoom)
+                    userZoom = false
+                else
+                    viewportPlayhead.zoomToLoop = !viewportPlayhead.zoomToLoop
             } else {
                 viewportPlayhead.scrubbingFrames = true
                 if (viewportPlayhead.playing) {
@@ -370,11 +420,25 @@ Item {
 
         onMouseXChanged: {
             if (pressed && pressedButtons == Qt.LeftButton) {
-                if(zoomToLoop)
-                    viewportPlayhead.logicalFrame = Math.min( Math.max( Math.round(mouseX / scaleFactor) + zoomStart, zoomStart), zoomEnd)
-                else
-                    viewportPlayhead.logicalFrame = Math.round(mouseX / scaleFactor)
+                viewportPlayhead.logicalFrame = Math.min( Math.max( Math.round(mouseX / scaleFactor + zoomStart), Math.ceil(zoomStart)), Math.floor(zoomEnd))
             }
+        }
+
+        // vertical wheel zooms around the mouse, horizontal wheel (or
+        // shift+wheel) pans when zoomed in
+        onWheel: (wheel)=> {
+            var range = zoomEnd - zoomStart
+            if (wheel.angleDelta.y != 0 && !(wheel.modifiers & Qt.ShiftModifier)) {
+                var anchorFrame = zoomStart + mouseX / scaleFactor
+                var newRange = range * Math.pow(2.0, -wheel.angleDelta.y / 480.0)
+                var anchorFrac = mouseX / width
+                setUserRange(anchorFrame - anchorFrac * newRange, anchorFrame + (1.0 - anchorFrac) * newRange)
+            } else if (userZoom) {
+                var d = wheel.angleDelta.x != 0 ? wheel.angleDelta.x : wheel.angleDelta.y
+                var shift = -d / 120.0 * range * 0.1
+                setUserRange(zoomStart + shift, zoomEnd + shift)
+            }
+            wheel.accepted = true
         }
 
     }
