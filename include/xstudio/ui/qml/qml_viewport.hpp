@@ -90,6 +90,7 @@ namespace qml {
 
       public slots:
 
+        void initRenderer();
         void sync();
         void cleanup();
         void handleScreenChanged(QScreen *screen);
@@ -144,6 +145,8 @@ namespace qml {
         void hasOverlaysChanged();
 
       private:
+        void createRenderer();
+        void sendScreenInfo(QScreen *screen);
         void releaseResources() override;
 
         void sendPointerEvent(EventType t, QMouseEvent *event, int force_modifiers = 0);
@@ -162,6 +165,7 @@ namespace qml {
         bool has_overlays_ = {true};
 
         caf::actor keypress_monitor_;
+        caf::actor playhead_;
     };
 
 } // namespace qml

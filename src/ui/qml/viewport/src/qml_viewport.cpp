@@ -123,12 +123,30 @@ Signature::PointerType qtPointerTypeToOurs(QPointingDevice::PointerType qt_point
 QMLViewport::QMLViewport(QQuickItem *parent) : QQuickItem(parent), cursor_(Qt::ArrowCursor) {
 
     connect(this, &QQuickItem::windowChanged, this, &QMLViewport::handleWindowChanged);
-    // static int index = 0;
-
-    renderer_actor = new QMLViewportRenderer(this);
 
     keypress_monitor_ = CafSystemObject::get_actor_system().registry().template get<caf::actor>(
         xstudio::keyboard_events);
+
+    connect(this, SIGNAL(visibleChanged()), this, SLOT(onVisibleChanged()));
+
+    setAcceptedMouseButtons(Qt::AllButtons);
+    setAcceptHoverEvents(true);
+
+    createRenderer();
+}
+
+void QMLViewport::initRenderer() {
+    if (!renderer_actor) {
+        spdlog::debug("QMLViewport::initRenderer recreating renderer");
+        createRenderer();
+    }
+}
+
+void QMLViewport::createRenderer() {
+    if (renderer_actor)
+        return;
+
+    renderer_actor = new QMLViewportRenderer(this);
 
     connect(
         renderer_actor,
@@ -163,13 +181,37 @@ QMLViewport::QMLViewport(QQuickItem *parent) : QQuickItem(parent), cursor_(Qt::A
         this,
         SIGNAL(snapshotRequestResult(QString)));
 
-    connect(this, SIGNAL(visibleChanged()), this, SLOT(onVisibleChanged()));
+    renderer_actor->visibleChanged(isVisible());
 
-    setAcceptedMouseButtons(Qt::AllButtons);
-    setAcceptHoverEvents(true);
+    if (window()) {
+        connect(
+            window(),
+            &QQuickWindow::frameSwapped,
+            renderer_actor,
+            &QMLViewportRenderer::frameSwapped,
+            Qt::DirectConnection);
 
-    if (renderer_actor)
-        renderer_actor->visibleChanged(isVisible());
+        connect(
+            renderer_actor, &QMLViewportRenderer::doRedraw, window(), &QQuickWindow::update);
+
+        renderer_actor->setWindow(window());
+
+        if (QScreen *screen = window()->screen())
+            sendScreenInfo(screen);
+    }
+
+    // The paint connection belonged to the previous renderer (if any), so
+    // make sync() connect the render pass to the new one.
+    connected_ = false;
+
+    // Restore state held by the previous renderer
+    renderer_actor->setIsQuickViewer(is_quickview_);
+    renderer_actor->setHasOverlays(has_overlays_);
+    if (playhead_)
+        renderer_actor->set_playhead(playhead_);
+
+    emit nameChanged();
+    emit playheadUuidChanged();
 }
 
 QMLViewport::~QMLViewport() { delete renderer_actor; }
@@ -179,8 +221,8 @@ void QMLViewport::handleWindowChanged(QQuickWindow *win) {
     spdlog::debug("QMLViewport::handleWindowChanged");
     if (win) {
         // Send screen info for the first time
-        QScreen *screen = win->screen();
-        this->handleScreenChanged(screen);
+        if (QScreen *screen = win->screen())
+            sendScreenInfo(screen);
 
         connect(
             win,
@@ -194,6 +236,15 @@ void QMLViewport::handleWindowChanged(QQuickWindow *win) {
             &QQuickWindow::sceneGraphInvalidated,
             this,
             &QMLViewport::cleanup,
+            Qt::DirectConnection);
+
+        // Recreate the renderer if the scene graph comes back after being
+        // invalidated (cleanup() deletes it).
+        connect(
+            win,
+            &QQuickWindow::sceneGraphInitialized,
+            this,
+            &QMLViewport::initRenderer,
             Qt::DirectConnection);
 
         connect(
@@ -225,7 +276,26 @@ void QMLViewport::handleWindowChanged(QQuickWindow *win) {
 
 void QMLViewport::handleScreenChanged(QScreen *screen) {
 
-    spdlog::debug("QMLViewport::handleScreenChanged");
+    spdlog::debug(
+        "QMLViewport::handleScreenChanged {}", screen ? StdFromQString(screen->name()) : "");
+
+    // On some platforms (macOS) moving the window to another screen can change
+    // the underlying OpenGL context/pixel format without sceneGraphInvalidated
+    // firing, leaving the renderer with invalid GL resources (VAOs etc) and a
+    // black viewer. Release the renderer (deleted on the render thread with
+    // the context current) and build a new one. See issue #193 / PR #195.
+    if (renderer_actor && window()) {
+        releaseResources();
+        createRenderer(); // also sends the screen info
+        return;
+    }
+
+    if (screen)
+        sendScreenInfo(screen);
+}
+
+void QMLViewport::sendScreenInfo(QScreen *screen) {
+
     if (renderer_actor)
         renderer_actor->setScreenInfos(
             screen->name(),
@@ -628,8 +698,10 @@ void QMLViewport::setPlayhead(const QString actorAddress) {
     if (actorAddress != "") {
         caf::actor playhead =
             actorFromQString(CafSystemObject::get_actor_system(), actorAddress);
-        if (playhead && renderer_actor) {
-            renderer_actor->set_playhead(playhead);
+        if (playhead) {
+            playhead_ = playhead;
+            if (renderer_actor)
+                renderer_actor->set_playhead(playhead);
         } else {
             spdlog::warn(
                 "{} bad playhead actor address: {}",
