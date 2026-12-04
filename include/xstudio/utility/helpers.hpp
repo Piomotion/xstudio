@@ -467,6 +467,18 @@ inline bool are_same(float a, float b, int decimals) {
 std::vector<std::pair<caf::uri, FrameList>>
 scan_posix_path(const std::string &path, const int depth = -1);
 
+// Given the path of a single file, look for sibling files in the same folder
+// that form an image sequence with it. If found, returns the sequence uri
+// (with frame format spec) and its frame list, otherwise the uri of the file
+// and an empty frame list.
+std::pair<caf::uri, FrameList> file_or_sequence_from_posix_path(const std::string &path);
+
+// Expand a sequence uri (as returned by file_or_sequence_from_posix_path) into
+// the posix paths of its frames.
+std::vector<std::string>
+posix_paths_from_sequence(
+    const caf::uri &uri, const FrameList &frame_list, const bool remap = true);
+
 std::vector<caf::uri> uri_subfolders(const caf::uri parent_uri);
 
 std::string get_host_name();

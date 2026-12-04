@@ -966,6 +966,40 @@ QFuture<QList<QUuid>> SessionModel::handleContainerIdDropFuture(
 }
 
 
+namespace {
+// If several frames of the same image sequence are dropped/opened, keep only
+// the first: each file is expanded to its full sequence when loaded, so the
+// rest would only create duplicates (issue #224).
+nlohmann::json collapse_sequence_frames(const nlohmann::json &uri_list) {
+    auto result  = nlohmann::json::array();
+    auto covered = std::set<std::string>();
+
+    for (const auto &path : uri_list) {
+        try {
+            auto uri = caf::make_uri(url_clean(path.get<std::string>()));
+            if (uri and uri->scheme() == "file") {
+                const auto posix_path = uri_to_posix_path(*uri, false);
+                if (covered.count(posix_path))
+                    continue;
+
+                std::error_code ec;
+                if (fs::is_regular_file(posix_path, ec)) {
+                    const auto [seq_uri, frame_list] =
+                        file_or_sequence_from_posix_path(posix_path);
+                    for (const auto &frame_path :
+                         posix_paths_from_sequence(seq_uri, frame_list, false))
+                        covered.insert(frame_path);
+                }
+            }
+        } catch (const std::exception &err) {
+            spdlog::warn("{} {}", __PRETTY_FUNCTION__, err.what());
+        }
+        result.push_back(path);
+    }
+    return result;
+}
+} // namespace
+
 QFuture<QList<QUuid>> SessionModel::handleUriListDropFuture(
     const int proposedAction_, const utility::JsonStore &jdrop, const QModelIndex &index) {
 
@@ -978,6 +1012,8 @@ QFuture<QList<QUuid>> SessionModel::handleUriListDropFuture(
         try {
             // spdlog::warn(
             //     "handleDropFuture {} {} {}", proposedAction, jdrop.dump(2), index.isValid());
+            const auto uri_list = collapse_sequence_frames(jdrop.at("text/uri-list"));
+
             auto valid_index = index.isValid();
             Uuid before;
             if (valid_index) {
@@ -1026,7 +1062,7 @@ QFuture<QList<QUuid>> SessionModel::handleUriListDropFuture(
                 }
 
                 if (target) {
-                    for (const auto &path : jdrop.at("text/uri-list")) {
+                    for (const auto &path : uri_list) {
                         auto path_string = path.get<std::string>();
                         auto uri         = caf::make_uri(uri_encode(url_clean(path_string)));
 
@@ -1101,7 +1137,7 @@ QFuture<QList<QUuid>> SessionModel::handleUriListDropFuture(
             } else {
                 // create playlist ?
                 std::vector<caf::uri> uris;
-                for (const auto &path : jdrop.at("text/uri-list")) {
+                for (const auto &path : uri_list) {
                     auto uri = caf::make_uri(url_clean(path));
                     if (uri)
                         uris.emplace_back(*uri);

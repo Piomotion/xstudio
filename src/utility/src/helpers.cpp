@@ -735,7 +735,9 @@ xstudio::utility::scan_posix_path(const std::string &path, const int depth) {
                 spdlog::warn("{} {}", __PRETTY_FUNCTION__, e.what());
             }
         } else if (fs::is_regular_file(p, ec)) {
-            items.emplace_back(std::make_pair(posix_path_to_uri(path), FrameList()));
+            // a single file may be one frame of an image sequence, in which
+            // case load the whole sequence (issue #224).
+            items.emplace_back(file_or_sequence_from_posix_path(path));
         } else {
 
             FrameList fl;
@@ -759,6 +761,100 @@ xstudio::utility::scan_posix_path(const std::string &path, const int depth) {
     }
 
     return items;
+}
+
+std::vector<std::string> xstudio::utility::posix_paths_from_sequence(
+    const caf::uri &uri, const FrameList &frame_list, const bool remap) {
+    std::vector<std::string> result;
+    if (frame_list.empty()) {
+        result.push_back(uri_to_posix_path(uri, remap));
+        return result;
+    }
+
+    const auto pattern = uri_to_posix_path(uri, remap);
+    try {
+        for (const auto frame : frame_list.frames())
+            result.push_back(fmt::format(fmt::runtime(pattern), frame));
+    } catch (const std::exception &err) {
+        spdlog::warn("{} {} {}", __PRETTY_FUNCTION__, pattern, err.what());
+    }
+    return result;
+}
+
+std::pair<caf::uri, FrameList>
+xstudio::utility::file_or_sequence_from_posix_path(const std::string &path) {
+
+    const auto single = std::make_pair(posix_path_to_uri(path), FrameList());
+
+    try {
+        const fs::path p(path);
+#ifdef _WIN32
+        const std::string filename = p.filename().string();
+        const std::string ext      = p.extension().string();
+#else
+        const std::string filename = p.filename();
+        const std::string ext      = p.extension();
+#endif
+        const std::string stem = filename.substr(0, filename.size() - ext.size());
+
+        // no frame number, can't be part of a sequence.
+        if (not std::any_of(stem.begin(), stem.end(), ::isdigit))
+            return single;
+
+        // Siblings that could belong to the same sequence: same extension and
+        // identical once the digits are removed. This keeps the work small in
+        // large folders.
+        auto strip_digits = [](std::string s) {
+            s.erase(std::remove_if(s.begin(), s.end(), ::isdigit), s.end());
+            return s;
+        };
+        const auto skeleton = strip_digits(filename);
+
+        const auto parent = p.parent_path();
+        std::vector<std::string> candidates;
+        std::error_code ec;
+        for (const auto &entry : fs::directory_iterator(parent, ec)) {
+#ifdef _WIN32
+            const std::string _filename = entry.path().filename().string();
+            const std::string _ext      = entry.path().extension().string();
+#else
+            const std::string _filename = entry.path().filename();
+            const std::string _ext      = entry.path().extension();
+#endif
+            if (_filename.empty() or _filename[0] == '.' or _ext != ext or
+                strip_digits(_filename) != skeleton)
+                continue;
+            std::error_code fec;
+            if (not entry.is_regular_file(fec))
+                continue;
+#ifdef _WIN32
+            candidates.push_back(
+                std::regex_replace(entry.path().string(), std::regex("[\\\\]"), "/"));
+#else
+            candidates.push_back(entry.path());
+#endif
+        }
+
+        if (candidates.size() < 2)
+            return single;
+
+#ifdef _WIN32
+        const auto target = std::regex_replace(p.string(), std::regex("[\\\\]"), "/");
+#else
+        const auto target = p.string();
+#endif
+        for (const auto &[uri, frame_list] : uri_from_file_list(candidates)) {
+            if (frame_list.empty() or frame_list.count() < 2)
+                continue;
+            const auto frame_paths = posix_paths_from_sequence(uri, frame_list, false);
+            if (std::find(frame_paths.begin(), frame_paths.end(), target) != frame_paths.end())
+                return std::make_pair(uri, frame_list);
+        }
+    } catch (const std::exception &err) {
+        spdlog::warn("{} {}", __PRETTY_FUNCTION__, err.what());
+    }
+
+    return single;
 }
 
 // std::string xstudio::utility::filemanager_show_uris(const std::vector<caf::uri> &uris) {
