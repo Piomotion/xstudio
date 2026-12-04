@@ -209,14 +209,29 @@ public:
                         filename_stem = std::string(filename_stem, 0, dotpos);
                     }
 
-                    auto uri = caf::uri_builder()
-                        .scheme("file")
-                        .host("localhost")
-                        .path(path.string()).make();
+                    // Finder sends one event per selected file. If several
+                    // frames of the same sequence were opened together, the
+                    // first one already loaded the whole sequence.
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now - last_open_event_ > std::chrono::seconds(5))
+                        opened_paths_.clear();
+                    last_open_event_ = now;
+
+                    if (opened_paths_.count(path.string()))
+                        return true;
+
+                    // If the file is a frame of an image sequence, load the
+                    // whole sequence (issue #224).
+                    const auto [uri, frame_list] =
+                        file_or_sequence_from_posix_path(path.string());
+                    for (const auto &frame_path :
+                         posix_paths_from_sequence(uri, frame_list, false))
+                        opened_paths_.insert(frame_path);
 
                     auto media_ua = request_receive<UuidActor>(
                         *self, playlist,
-                        playlist::add_media_atom_v, filename_stem, uri, utility::Uuid());
+                        playlist::add_media_atom_v, filename_stem, uri, frame_list,
+                        utility::Uuid());
 
                     // Select the newly added media
                     auto playhead_selection_actor =
@@ -245,6 +260,8 @@ public:
 
   private:
     actor_system &system;
+    std::set<std::string> opened_paths_;
+    std::chrono::steady_clock::time_point last_open_event_;
 };
 #endif
 
