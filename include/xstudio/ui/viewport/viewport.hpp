@@ -253,6 +253,8 @@ class Viewport : public module::Module {
 
     void set_compare_mode(const std::string &compare_mode);
 
+    void apply_filter_mode_to_renderer();
+
     void pointer_select_media(const PointerEvent &pointer_event);
 
     caf::actor fps_monitor() { return fps_monitor_; }
