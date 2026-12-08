@@ -1573,12 +1573,7 @@ void Viewport::attribute_changed(const utility::Uuid &attr_uuid, const int role)
 
     } else if (attr_uuid == filter_mode_preference_->uuid()) {
 
-        const std::string filter_mode_pref = filter_mode_preference_->value();
-        for (auto opt : ViewportRenderer::pixel_filter_mode_names) {
-            if (active_renderer_ && filter_mode_pref == std::get<1>(opt)) {
-                active_renderer_->set_render_hints(std::get<0>(opt));
-            }
-        }
+        apply_filter_mode_to_renderer();
         event_callback(Redraw);
 
     } else if (attr_uuid == hud_toggle_->uuid() && role != module::Attribute::UIDataModels) {
@@ -2312,6 +2307,10 @@ void Viewport::set_compare_mode(const std::string &compare_mode) {
 
         active_renderer_->set_pre_renderer_hooks(overlay_pre_render_hooks_);
 
+        // A new renderer starts with its default filter mode, so pass on the
+        // user's Pixel Interpolation preference
+        apply_filter_mode_to_renderer();
+
         update_matrix();
         event_callback(Redraw);
 
@@ -2320,6 +2319,20 @@ void Viewport::set_compare_mode(const std::string &compare_mode) {
     }
 }
 
+
+void Viewport::apply_filter_mode_to_renderer() {
+
+    if (!active_renderer_)
+        return;
+
+    const std::string filter_mode_pref = filter_mode_preference_->value();
+    for (const auto &opt : ViewportRenderer::pixel_filter_mode_names) {
+        if (filter_mode_pref == std::get<1>(opt)) {
+            active_renderer_->set_render_hints(std::get<0>(opt));
+            break;
+        }
+    }
+}
 
 void Viewport::pointer_select_media(const PointerEvent &pointer_event) {
 
