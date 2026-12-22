@@ -41,6 +41,26 @@ Item {
             visible: flick.width < flick.contentWidth
         }
 
+        // Sideways trackpad swipes and horizontal mouse wheels scroll the
+        // columns, at the system's speed and with its momentum. (The flickable
+        // stays non-interactive so that dragging in the list still selects and
+        // drags media; the vertical list passes sideways scrolling up to here.)
+        WheelHandler {
+            parent: flick  // the visible area, not the content
+            orientation: Qt.Horizontal
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            target: null
+            onWheel: (event) => {
+                let dx = event.pixelDelta.x
+                if (dx == 0)
+                    dx = event.angleDelta.x / 120 * Qt.styleHints.wheelScrollLines * 24
+                const maxX = flick.contentWidth - flick.width
+                if (dx == 0 || maxX <= 0)
+                    return
+                flick.contentX = Math.max(0, Math.min(maxX, flick.contentX - dx))
+            }
+        }
+
         ColumnLayout {
 
             id: layout
